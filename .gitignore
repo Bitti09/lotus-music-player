@@ -1,0 +1,4 @@
+/target
+/exports
+/.lotus-music-cache
+Cargo.lock
