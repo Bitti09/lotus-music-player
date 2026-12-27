@@ -1,2 +1,2 @@
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-L", "native=D:/usr/local/lib", "-l", "static=oo2core_win64"]
+# Pure-Rust Oodle decompression via `oozextract` is enabled by default in `lotus-lib`.
+# No proprietary `oo2core_win64.lib` is required to build or run `lotus-music-player`.

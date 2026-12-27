@@ -72,6 +72,15 @@ impl EeValue {
             .unwrap_or_default()
     }
 
+    pub fn f32_range(&self) -> Option<(f32, f32)> {
+        let vals = self.f32_list();
+        if vals.len() >= 2 {
+            Some((vals[0], vals[1]))
+        } else {
+            None
+        }
+    }
+
     pub fn i32_range(&self) -> Option<(i32, i32)> {
         let vals = self.i32_list();
         if vals.len() >= 2 {
@@ -283,6 +292,8 @@ pub struct MultiTrackMusic {
     pub tracks: Vec<TrackStemDef>,
     pub fader_presets: Vec<FaderPreset>,
     pub start_time_pick_method: String,
+    #[serde(default)]
+    pub start_times: Vec<f32>,
 }
 
 impl MultiTrackMusic {
@@ -330,12 +341,17 @@ impl MultiTrackMusic {
             .and_then(EeValue::as_str)
             .unwrap_or("")
             .to_string();
+        let start_times = root
+            .get("StartTimes")
+            .map(EeValue::f32_list)
+            .unwrap_or_default();
 
         Self {
             path,
             tracks,
             fader_presets,
             start_time_pick_method,
+            start_times,
         }
     }
 }
@@ -345,6 +361,8 @@ impl MultiTrackMusic {
 pub struct TransitionDef {
     pub from_state: i32,
     pub to_state: i32,
+    #[serde(default)]
+    pub transition_sound: String,
     pub cross_fade_in_time: f32,
     pub cross_fade_in_type: FadeCurve,
     pub cross_fade_out_time: f32,
@@ -358,6 +376,7 @@ impl Default for TransitionDef {
         Self {
             from_state: -1,
             to_state: -1,
+            transition_sound: String::new(),
             cross_fade_in_time: 4.0,
             cross_fade_in_type: FadeCurve::Linear,
             cross_fade_out_time: 4.0,
@@ -384,6 +403,79 @@ pub struct MusicQuery {
     pub valid_previous_states: Vec<usize>,
     pub randomize_fader_time: (i32, i32),
     pub randomized_fader_preset: bool,
+    #[serde(default)]
+    pub valid_time_in_state: (f32, f32),
+    #[serde(default)]
+    pub intensity: (i32, i32),
+    #[serde(default)]
+    pub chance_to_play: f32,
+    #[serde(default)]
+    pub locally_targeting_agents: (i32, i32),
+}
+
+/// Lightweight parsed metadata for a `MixEffect` snapshot entity.
+/// Metadata extracted from a `MixEffect` snapshot entity referenced by a `MusicQuery`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MixEffectInfo {
+    pub path: String,
+    pub parent: String,
+    pub summary: String,
+    #[serde(default)]
+    pub attack_time: f32,
+    #[serde(default)]
+    pub decay_time: f32,
+    /// `(mix_group, gain_adjust_db)` entries from `Duckings={ ... }`.
+    #[serde(default)]
+    pub duckings: Vec<(String, f32)>,
+}
+
+impl MixEffectInfo {
+    pub fn parse(path: String, parent: String, text: &str) -> Self {
+        let root = parse_ee_block(text);
+        let attack_time = root.get("AttackTime").and_then(EeValue::as_f32).unwrap_or(0.5);
+        let decay_time = root.get("DecayTime").and_then(EeValue::as_f32).unwrap_or(0.5);
+        let duckings: Vec<(String, f32)> = root
+            .get("Duckings")
+            .and_then(EeValue::as_list)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|it| {
+                        let grp = it.get("mixGroup").and_then(EeValue::as_str)?.trim();
+                        let db = it.get("gainAdjust").and_then(EeValue::as_f32)?;
+                        if grp.is_empty() {
+                            None
+                        } else {
+                            Some((grp.to_string(), db))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let summary = if duckings.is_empty() {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && *l != "{" && *l != "}")
+                .take(4)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        } else {
+            format!(
+                "{} duckings (atk {:.1}s / dec {:.1}s)",
+                duckings.len(),
+                attack_time,
+                decay_time
+            )
+        };
+        Self {
+            path,
+            parent,
+            summary,
+            attack_time,
+            decay_time,
+            duckings,
+        }
+    }
 }
 
 /// Parsed `MusicSequencer` entity (with inherited transition rules merged from parents).
@@ -391,6 +483,8 @@ pub struct MusicQuery {
 pub struct MusicSequencer {
     pub path: String,
     pub parent: String,
+    #[serde(default)]
+    pub subtitle_priority: String,
     pub default_transition: TransitionDef,
     pub transitions: Vec<TransitionDef>,
     pub queries: Vec<MusicQuery>,
@@ -470,6 +564,22 @@ impl MusicSequencer {
                             .and_then(EeValue::as_i32)
                             .unwrap_or(0)
                             != 0,
+                        valid_time_in_state: it
+                            .get("ValidTimeInState")
+                            .and_then(EeValue::f32_range)
+                            .unwrap_or((0.0, 0.0)),
+                        intensity: it
+                            .get("Intensity")
+                            .and_then(EeValue::i32_range)
+                            .unwrap_or((0, 100)),
+                        chance_to_play: it
+                            .get("ChanceToPlay")
+                            .and_then(EeValue::as_f32)
+                            .unwrap_or(1.0),
+                        locally_targeting_agents: it
+                            .get("LocallyTargetingAgents")
+                            .and_then(EeValue::i32_range)
+                            .unwrap_or((0, 100)),
                     })
                     .collect()
             })
@@ -479,9 +589,16 @@ impl MusicSequencer {
             .and_then(EeValue::i32_range)
             .unwrap_or((0, 50));
 
+        let subtitle_priority = root
+            .get("SubtitlePriority")
+            .and_then(EeValue::as_str)
+            .unwrap_or("")
+            .to_string();
+
         Self {
             path,
             parent,
+            subtitle_priority,
             default_transition,
             transitions,
             queries,
@@ -502,6 +619,11 @@ fn parse_transition(v: &EeValue) -> TransitionDef {
     TransitionDef {
         from_state: v.get("FromState").and_then(EeValue::as_i32).unwrap_or(-1),
         to_state: v.get("ToState").and_then(EeValue::as_i32).unwrap_or(-1),
+        transition_sound: v
+            .get("TransitionSound")
+            .and_then(EeValue::as_str)
+            .unwrap_or("")
+            .to_string(),
         cross_fade_in_time: v
             .get("CrossFadeInTime")
             .and_then(EeValue::as_f32)

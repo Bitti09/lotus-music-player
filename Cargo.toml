@@ -9,16 +9,18 @@ license = "MIT OR Apache-2.0"
 anyhow = "1"
 cpal = "0.15"
 eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+image_dds = { version = "0.7", default-features = false, features = ["ddsfile", "image"] }
 lewton = "0.10"
 libloading = "0.8"
-lotus-lib = { path = "../lotus-lib", features = ["packages-zstd"] }
-lotus-utils-audio = { path = "../lotus-lib/lotus-utils-audio" }
+lotus-lib = { git = "https://github.com/Bitti09/lotus-lib.git", rev = "ff6c404c9c364bcf6d9cf6542a5b6e3248b36602", default-features = false, features = ["packages-zstd", "oozextract"] }
+lotus-utils-audio = { git = "https://github.com/Bitti09/lotus-lib.git", rev = "ff6c404c9c364bcf6d9cf6542a5b6e3248b36602" }
+lotus-utils-texture = { git = "https://github.com/Bitti09/lotus-lib.git", rev = "ff6c404c9c364bcf6d9cf6542a5b6e3248b36602" }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [patch.crates-io]
-lotus-lib = { path = "../lotus-lib" }
+lotus-lib = { git = "https://github.com/Bitti09/lotus-lib.git", rev = "ff6c404c9c364bcf6d9cf6542a5b6e3248b36602" }
 
 [profile.dev.package.lewton]
 opt-level = 3

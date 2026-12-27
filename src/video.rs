@@ -220,6 +220,7 @@ pub struct DecodedFrame {
 pub struct VideoPlayer {
     pub info: BinkInfo,
     pub title: String,
+    #[allow(dead_code)]
     pub bk2_path: PathBuf,
     pub latest_frame: Arc<Mutex<Option<DecodedFrame>>>,
     pub playing: Arc<AtomicBool>,
@@ -242,8 +243,8 @@ impl VideoPlayer {
     /// Starts playing `bk2_path` using the user's `bink2w64.dll` in a background thread.
     pub fn start(title: String, bk2_path: PathBuf, dll_path: PathBuf, info: BinkInfo) -> Result<Self> {
         let latest_frame = Arc::new(Mutex::new(None));
-        let playing = Arc::new(AtomicBool::new(true));
-        let looping = Arc::new(AtomicBool::new(true));
+        let playing = Arc::new(AtomicBool::new(false));
+        let looping = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let seek_frame = Arc::new(AtomicU32::new(u32::MAX));
         let current_frame = Arc::new(AtomicU32::new(0));
@@ -382,6 +383,7 @@ fn run_bink_loop(
     let mut idx = 0u32;
     let mut last_vol = u32::MAX;
     let mut was_paused = false;
+    let mut decoded_first = false;
     let mut next_frame_at = Instant::now();
     // Recycled buffer pool so we never allocate/clone 8 MB 1080p frames every tick.
     let mut spare_buf = vec![0u8; buf_len];
@@ -401,11 +403,12 @@ fn run_bink_loop(
             if let Some(goto_fn) = bink_goto {
                 unsafe { goto_fn(handle, req_seek, 0) };
                 idx = req_seek.saturating_sub(1);
+                decoded_first = false;
                 next_frame_at = Instant::now();
             }
         }
 
-        if !playing.load(Ordering::Relaxed) {
+        if decoded_first && !playing.load(Ordering::Relaxed) {
             if !was_paused {
                 was_paused = true;
                 if let Some(pause_fn) = bink_pause {
@@ -467,6 +470,7 @@ fn run_bink_loop(
             } else {
                 spare_buf = vec![0u8; buf_len];
             }
+            decoded_first = true;
         }
 
         idx += 1;
