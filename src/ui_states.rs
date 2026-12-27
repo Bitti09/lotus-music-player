@@ -7,8 +7,10 @@ use crate::theme::*;
 
 impl MusicPlayerApp {
     pub(crate) fn render_states_panel(&mut self, ctx: &egui::Context) {
-        // ── Right Mix & States Panel (music & mix tabs) ─────────────────────────
-        if matches!(self.library_tab, LibraryTab::Music | LibraryTab::Mix) {
+        // ── Right Mix & States Panel (Audio mode: music & mix tabs) ─────────────
+        if self.app_mode == crate::app::AppMode::Audio
+            && matches!(self.library_tab, LibraryTab::Music | LibraryTab::Mix)
+        {
         egui::SidePanel::right("states")
             .resizable(true)
             .default_width(360.0)

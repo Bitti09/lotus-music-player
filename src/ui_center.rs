@@ -1,9 +1,9 @@
+#[cfg(has_export)]
 use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, RichText, Rounding, Sense, Stroke, Vec2};
 
-use crate::app::{LibraryTab, MusicPlayerApp};
-use crate::stem_cache::StemCacheConfig;
+use crate::app::{AppMode, LibraryTab, MusicPlayerApp};
 use crate::theme::*;
 
 impl MusicPlayerApp {
@@ -21,6 +21,22 @@ impl MusicPlayerApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("LOTUS").size(15.0).strong().color(ACCENT));
                     ui.label(RichText::new("Media Player").size(15.0).color(TEXT_PRIMARY));
+                    ui.add_space(10.0);
+                    let prev_mode = self.app_mode;
+                    ui.selectable_value(&mut self.app_mode, AppMode::Audio, "Audio");
+                    ui.selectable_value(&mut self.app_mode, AppMode::Graphics, "Graphics");
+                    if self.app_mode != prev_mode && self.app_mode == AppMode::Graphics {
+                        if let Some(ref audio) = self.audio {
+                            let mut s = audio.state.lock();
+                            s.playing = false;
+                            s.stinger = None;
+                        }
+                        if let Some(ref player) = self.video_player {
+                            player
+                                .playing
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
                     ui.add_space(10.0);
                     if self.is_busy() {
                         ui.spinner();
@@ -76,159 +92,13 @@ impl MusicPlayerApp {
                         }
                     });
                 });
-
-                if self.show_settings {
-                    ui.add_space(8.0);
-                    egui::Frame::none()
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Cache.Windows").size(12.0).color(TEXT_MUTED));
-                                let path_changed = ui
-                                    .add_enabled(
-                                        !self.is_busy(),
-                                        egui::TextEdit::singleline(&mut self.cache_dir_input)
-                                            .desired_width(390.0),
-                                    )
-                                    .changed();
-                                if path_changed {
-                                    let p = PathBuf::from(self.cache_dir_input.trim());
-                                    self.available_languages = crate::languages::scan_available_languages(&p);
-                                    if !self.available_languages.iter().any(|l| l == &self.selected_language) {
-                                        self.selected_language = if self.available_languages.iter().any(|l| l == "en") {
-                                            "en".to_string()
-                                        } else {
-                                            self.available_languages.first().cloned().unwrap_or_default()
-                                        };
-                                    }
-                                }
-                                if ui
-                                    .add_enabled(!self.is_busy(), egui::Button::new(RichText::new("Load Cache").strong()))
-                                    .clicked()
-                                {
-                                    self.load_catalog();
-                                }
-                                if self.detected_games.len() > 1 {
-                                    ui.add_space(6.0);
-                                    for (gk, gp) in self.detected_games.clone() {
-                                        let active = self.cache_dir_input.eq_ignore_ascii_case(&gp);
-                                        if ui
-                                            .add_enabled(
-                                                !self.is_busy(),
-                                                egui::SelectableLabel::new(active, gk.label()),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.cache_dir_input = gp.clone();
-                                            self.available_languages =
-                                                crate::languages::scan_available_languages(&PathBuf::from(&gp));
-                                            self.selected_language = if self.available_languages.iter().any(|l| l == "en") {
-                                                "en".to_string()
-                                            } else {
-                                                self.available_languages.first().cloned().unwrap_or_default()
-                                            };
-                                            self.load_catalog();
-                                        }
-                                    }
-                                }
-                                #[cfg(has_export)]
-                                {
-                                    ui.add_space(12.0);
-                                    ui.label(RichText::new("Export dir").size(12.0).color(TEXT_MUTED));
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.export_dir_input)
-                                            .desired_width(140.0),
-                                    );
-                                }
-                            });
-                            ui.add_space(4.0);
-                            let mut changed = false;
-                            ui.horizontal(|ui| {
-                                changed |= ui
-                                    .checkbox(&mut self.stem_cache_disk_enabled, "Raw disk cache")
-                                    .changed();
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.stem_cache_dir_input)
-                                        .desired_width(210.0),
-                                );
-                                changed |= ui
-                                    .add(
-                                        egui::Slider::new(&mut self.stem_cache_max_ram, 0..=16)
-                                            .text("RAM tracks"),
-                                    )
-                                    .changed();
-                                if ui.button("Clear Cache").clicked() {
-                                    self.stem_cache.clear_all();
-                                    self.status = "Stem cache cleared".to_string();
-                                }
-                                let (ram_c, ram_m, disk_files, disk_bytes) = self.stem_cache.stats();
-                                ui.label(
-                                    RichText::new(format!(
-                                        "RAM {ram_c}/{ram_m} · Disk {disk_files} files ({:.1} MB)",
-                                        disk_bytes as f64 / (1024.0 * 1024.0)
-                                    ))
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
-                                );
-                            });
-                            if changed {
-                                self.stem_cache.set_config(StemCacheConfig {
-                                    disk_enabled: self.stem_cache_disk_enabled,
-                                    disk_dir: PathBuf::from(self.stem_cache_dir_input.trim()),
-                                    max_ram_tracks: self.stem_cache_max_ram,
-                                });
-                            }
-                            ui.add_space(4.0);
-                            let mut switch_lang: Option<String> = None;
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Language").size(12.0).color(TEXT_MUTED));
-                                let current_label = if self.available_languages.is_empty() {
-                                    "No language files found".to_string()
-                                } else if self.selected_language.is_empty() {
-                                    "None".to_string()
-                                } else {
-                                    format!("{} (H.Misc_{})", self.selected_language.to_uppercase(), self.selected_language)
-                                };
-                                ui.add_enabled_ui(!self.is_busy() && !self.available_languages.is_empty(), |ui| {
-                                    egui::ComboBox::from_id_salt("settings_language")
-                                        .selected_text(current_label)
-                                        .width(150.0)
-                                        .show_ui(ui, |ui| {
-                                            for code in &self.available_languages {
-                                                let label = format!("{} (H.Misc_{code})", code.to_uppercase());
-                                                if ui
-                                                    .selectable_label(&self.selected_language == code, label)
-                                                    .clicked()
-                                                    && &self.selected_language != code
-                                                {
-                                                    switch_lang = Some(code.clone());
-                                                }
-                                            }
-                                        });
-                                });
-                                if !self.language_status.is_empty() {
-                                    ui.label(
-                                        RichText::new(&self.language_status)
-                                            .size(11.5)
-                                            .color(TEXT_MUTED),
-                                    );
-                                }
-                            });
-                            if let Some(code) = switch_lang {
-                                self.reload_language(code);
-                            }
-                        });
-                }
             });
         }
     }
 
     pub(crate) fn render_transport_bar(&mut self, ctx: &egui::Context) {
-        // ── Bottom Spotify/DAW Transport Bar (Music & Dialog tabs) ──────────────
-        if self.library_tab != LibraryTab::Videos {
+        // ── Bottom Spotify/DAW Transport Bar (Audio mode: Music & Dialog tabs) ──
+        if self.app_mode == AppMode::Audio && self.library_tab != LibraryTab::Videos {
         egui::TopBottomPanel::bottom("transport")
             .frame(
                 egui::Frame::none()
@@ -422,6 +292,11 @@ impl MusicPlayerApp {
                     self.worker_rx = None;
                     self.loading = None;
                     self.status = "Cancelled".to_string();
+                }
+
+                if self.app_mode == AppMode::Graphics {
+                    self.render_graphics_center(ui);
+                    return;
                 }
 
                 if self.library_tab == LibraryTab::Videos {

@@ -6,7 +6,8 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::audio::AudioEngine;
-use crate::game::{detect_installed_games, GameKind};
+use crate::config::AppConfig;
+use crate::game::GameKind;
 use crate::languages::{scan_available_languages, LanguagesBin};
 use crate::loader::{CacheCatalog, LoadedTrack};
 use crate::portrait::PortraitCache;
@@ -68,6 +69,27 @@ impl FadeMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppMode {
+    Audio,
+    Graphics,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GraphicsTab {
+    Textures,
+    Models,
+    Animations,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TexFilter {
+    All,
+    Sky,
+    Interface,
+    Characters,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LibraryTab {
     Music,
     Videos,
@@ -106,7 +128,17 @@ pub(crate) enum PoolCycleMode {
 
 pub(crate) struct MusicPlayerApp {
     pub(crate) cache_dir_input: String,
-    pub(crate) detected_games: Vec<(GameKind, String)>,
+    pub(crate) config: AppConfig,
+    pub(crate) settings_tab: GameKind,
+    pub(crate) app_mode: AppMode,
+    pub(crate) graphics_tab: GraphicsTab,
+    pub(crate) gfx_tex_filter: TexFilter,
+    pub(crate) gfx_search: String,
+    pub(crate) gfx_status: String,
+    pub(crate) gfx_cache: Option<PortraitCache>,
+    pub(crate) gfx_texture_paths: Vec<String>,
+    pub(crate) gfx_selected_texture: Option<String>,
+    pub(crate) gfx_active_texture: Option<(String, [usize; 2], egui::TextureHandle)>,
     #[cfg(has_export)]
     pub(crate) export_dir_input: String,
     pub(crate) show_settings: bool,
@@ -193,28 +225,46 @@ impl MusicPlayerApp {
             Ok(engine) => (Some(engine), "Ready — click Load Cache".to_string()),
             Err(err) => (None, format!("Audio unavailable: {err:#}")),
         };
-        let detected_games = detect_installed_games();
-        let default_cache_dir = detected_games
-            .first()
-            .map(|(_, p)| p.clone())
-            .unwrap_or_default();
+        let config = AppConfig::load();
+        let active_game = config.active_game;
+        let default_cache_dir = config.cache_dir_for(active_game).to_string();
+        let show_settings = default_cache_dir.trim().is_empty();
         let available_languages = if default_cache_dir.is_empty() {
             Vec::new()
         } else {
             scan_available_languages(std::path::Path::new(&default_cache_dir))
         };
-        let selected_language = if available_languages.iter().any(|l| l == "en") {
+        let selected_language = if available_languages
+            .iter()
+            .any(|l| l == &config.preferred_language)
+        {
+            config.preferred_language.clone()
+        } else if available_languages.iter().any(|l| l == "en") {
             "en".to_string()
         } else {
             available_languages.first().cloned().unwrap_or_default()
         };
-        let default_sc = StemCacheConfig::default();
+        let default_sc = StemCacheConfig {
+            disk_enabled: config.disk_cache_enabled,
+            disk_dir: PathBuf::from(&config.disk_cache_dir),
+            max_ram_tracks: config.max_ram_tracks,
+        };
         Self {
             cache_dir_input: default_cache_dir,
-            detected_games,
+            config,
+            settings_tab: active_game,
+            app_mode: AppMode::Audio,
+            graphics_tab: GraphicsTab::Textures,
+            gfx_tex_filter: TexFilter::All,
+            gfx_search: String::new(),
+            gfx_status: String::new(),
+            gfx_cache: None,
+            gfx_texture_paths: Vec::new(),
+            gfx_selected_texture: None,
+            gfx_active_texture: None,
             #[cfg(has_export)]
             export_dir_input: "exports".to_string(),
-            show_settings: true,
+            show_settings,
             library_tab: LibraryTab::Music,
             search: String::new(),
             library_filter: LibraryFilter::All,

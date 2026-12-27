@@ -2,6 +2,7 @@
 
 mod app;
 mod audio;
+mod config;
 mod ee_parse;
 mod game;
 mod languages;
@@ -16,7 +17,9 @@ mod theme;
 mod ui_center;
 #[cfg(has_export)]
 mod ui_export;
+mod ui_graphics;
 mod ui_library;
+mod ui_settings;
 mod ui_states;
 mod video;
 
@@ -78,6 +81,7 @@ impl eframe::App for MusicPlayerApp {
         self.render_library_panel(ctx);
         self.render_states_panel(ctx);
         self.render_center_panel(ctx);
+        self.render_settings_window(ctx);
         #[cfg(has_export)]
         self.render_suite_export_window(ctx);
     }

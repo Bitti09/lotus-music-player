@@ -110,6 +110,10 @@ impl MusicPlayerApp {
                     .inner_margin(egui::Margin::symmetric(10.0, 12.0)),
             )
             .show(ctx, |ui| {
+                if self.app_mode == crate::app::AppMode::Graphics {
+                    self.render_graphics_library(ui);
+                    return;
+                }
                 let prev_tab = self.library_tab;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);

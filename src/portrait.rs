@@ -13,7 +13,7 @@ use lotus_utils_texture::Texture;
 
 /// Cached handle to the `H/B/F.Texture` package trio (opened lazily on demand).
 pub struct PortraitCache {
-    package: Package<CachePairReader>,
+    pub(crate) package: Package<CachePairReader>,
 }
 
 impl PortraitCache {
