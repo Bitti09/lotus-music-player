@@ -6,7 +6,7 @@ Lotus Media Player builds on the research, libraries, and open-source tools of t
 
 - **[lotus-lib](https://github.com/sehnryr/lotus-lib)** by **Youn Mélois** (`sehnryr`) — `MIT License`  
   Base library for reading Warframe/Soulframe `Cache.Windows` archives (`H`/`B`/`F` TOC/cache).  
-  Local fork used here: [`Bitti09/lotus-lib`](https://github.com/Bitti09/lotus-lib) (adds pure-Rust `oozextract` Oodle decompression, `Packages.bin` parser with `ruzstd`, `lotus-utils-audio`, and `lotus-utils-texture`).
+  Fork used here: [`Bitti09/lotus-lib`](https://github.com/Bitti09/lotus-lib) (adds pure-Rust `oozextract` Oodle decompression, `Packages.bin` parser with `ruzstd`, Vorbis `0x08` packet-table decoding, safe extraction helpers, texture format `31`/`33` support, and Soulframe compatibility).
 
 ## Format References & Community Research
 
@@ -17,10 +17,10 @@ Lotus Media Player builds on the research, libraries, and open-source tools of t
 - **[Renovice/WarframeMetaDataEditor](https://github.com/Renovice/WarframeMetaDataEditor)** — `Languages.bin` v20/44 format reference.
 - **[jianse/wfh](https://github.com/jianse/wfh)** — Cross-verification for `Languages.bin` parsing.
 
-## Bundled Data (in `lotus-lib`)
+## Third-Party Data (via `lotus-lib`)
 
 - **[libvorbis](https://github.com/xiph/vorbis)** (Xiph.org Foundation, Copyright (c) 2002-2020) — BSD-3-Clause License  
-  Upstream Vorbis codebook headers (`vorbis_headers.bin`) used by `lotus-utils-audio` to reconstruct valid Ogg Vorbis streams.
+  Upstream Vorbis codebook headers (`vorbis_headers.bin`), used via `lotus-lib` (`lotus-utils-audio`) to reconstruct valid Ogg Vorbis streams.
 
 ## Key Rust Dependencies
 
