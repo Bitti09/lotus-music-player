@@ -389,6 +389,40 @@ impl Default for TransitionDef {
 
 /// A single branch/state inside `MusicSequencer.MusicQueries`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VariableLink {
+    pub var: String,
+    pub fader_range: (f32, f32),
+    pub invert_range: bool,
+    pub fader_track: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GameConditionInfo {
+    pub name: String,
+    pub compare: String,
+    pub value: f32,
+}
+
+impl GameConditionInfo {
+    pub fn short_label(&self) -> String {
+        let op = match self.compare.as_str() {
+            "CT_EQUAL" => "==",
+            "CT_NOT_EQUAL" => "!=",
+            "CT_GREATER" => ">",
+            "CT_GREATER_EQUAL" => ">=",
+            "CT_LESS" => "<",
+            "CT_LESS_EQUAL" => "<=",
+            _ => "=",
+        };
+        if (self.value.fract()).abs() < 0.001 {
+            format!("{}{op}{}", self.name, self.value as i32)
+        } else {
+            format!("{}{op}{:.1}", self.name, self.value)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MusicQuery {
     pub index: usize,
     pub preset_name: String,
@@ -411,6 +445,10 @@ pub struct MusicQuery {
     pub chance_to_play: f32,
     #[serde(default)]
     pub locally_targeting_agents: (i32, i32),
+    #[serde(default)]
+    pub variable_links: Vec<VariableLink>,
+    #[serde(default)]
+    pub game_conditions: Vec<GameConditionInfo>,
 }
 
 /// Lightweight parsed metadata for a `MixEffect` snapshot entity.
@@ -580,6 +618,63 @@ impl MusicSequencer {
                             .get("LocallyTargetingAgents")
                             .and_then(EeValue::i32_range)
                             .unwrap_or((0, 100)),
+                        variable_links: it
+                            .get("VariableLinks")
+                            .and_then(EeValue::as_list)
+                            .map(|links| {
+                                links
+                                    .iter()
+                                    .filter_map(|vl| {
+                                        let var = vl.get("var").and_then(EeValue::as_str)?.to_string();
+                                        let fader_track = vl
+                                            .get("faderTrack")
+                                            .and_then(EeValue::as_i32)?
+                                            .max(0) as usize;
+                                        let fader_range = vl
+                                            .get("faderRange")
+                                            .and_then(EeValue::f32_range)
+                                            .unwrap_or((0.0, 1.0));
+                                        let invert_range = vl
+                                            .get("invertRange")
+                                            .and_then(EeValue::as_i32)
+                                            .unwrap_or(0)
+                                            != 0;
+                                        Some(VariableLink {
+                                            var,
+                                            fader_range,
+                                            invert_range,
+                                            fader_track,
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        game_conditions: it
+                            .get("GameConditions")
+                            .and_then(EeValue::as_list)
+                            .map(|conds| {
+                                conds
+                                    .iter()
+                                    .filter_map(|gc| {
+                                        let inner = gc
+                                            .get("Condition:SCndNetPersistentVarCompare")
+                                            .or_else(|| gc.get("Condition:CndNetPersistentVarCompare"))?;
+                                        let name = inner.get("Name").and_then(EeValue::as_str)?.to_string();
+                                        let compare = inner
+                                            .get("Compare")
+                                            .and_then(EeValue::as_str)
+                                            .unwrap_or("CT_EQUAL")
+                                            .to_string();
+                                        let value = inner.get("Value").and_then(EeValue::as_f32).unwrap_or(0.0);
+                                        Some(GameConditionInfo {
+                                            name,
+                                            compare,
+                                            value,
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     })
                     .collect()
             })

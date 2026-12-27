@@ -16,14 +16,16 @@ use lotus_utils_audio::{Audio, SoundBank};
 use serde::{Deserialize, Serialize};
 
 use crate::ee_parse::{MixEffectInfo, MultiTrackMusic, MusicSequencer, TransitionDef};
+use crate::game::GameKind;
 
-const INDEX_CACHE_VERSION: u32 = 10;
+const INDEX_CACHE_VERSION: u32 = 11;
 const INDEX_CACHE_DIR: &str = ".lotus-music-cache";
-const INDEX_CACHE_FILE: &str = "index_v10.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct DiskIndexCache {
     version: u32,
+    #[serde(default)]
+    game: GameKind,
     cache_dir: String,
     fingerprint: String,
     entries: Vec<CatalogEntry>,
@@ -100,12 +102,12 @@ fn compute_cache_fingerprint(cache_dir: &Path) -> Result<String> {
     Ok(format!("{hash:016x}"))
 }
 
-fn index_cache_path() -> PathBuf {
-    PathBuf::from(INDEX_CACHE_DIR).join(INDEX_CACHE_FILE)
+fn index_cache_path(game: GameKind) -> PathBuf {
+    PathBuf::from(INDEX_CACHE_DIR).join(format!("index_{}_v{INDEX_CACHE_VERSION}.json", game.cache_slug()))
 }
 
-fn try_load_index_cache(cache_dir: &Path, fingerprint: &str) -> Option<DiskIndexCache> {
-    let bytes = std::fs::read(index_cache_path()).ok()?;
+fn try_load_index_cache(game: GameKind, cache_dir: &Path, fingerprint: &str) -> Option<DiskIndexCache> {
+    let bytes = std::fs::read(index_cache_path(game)).ok()?;
     let cached: DiskIndexCache = serde_json::from_slice(&bytes).ok()?;
     if cached.version != INDEX_CACHE_VERSION {
         return None;
@@ -123,12 +125,13 @@ fn try_load_index_cache(cache_dir: &Path, fingerprint: &str) -> Option<DiskIndex
 }
 
 fn save_index_cache(cache_dir: &Path, fingerprint: &str, catalog: &CacheCatalog) {
-    let path = index_cache_path();
+    let path = index_cache_path(catalog.game);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let payload = DiskIndexCache {
         version: INDEX_CACHE_VERSION,
+        game: catalog.game,
         cache_dir: cache_dir.to_string_lossy().to_string(),
         fingerprint: fingerprint.to_string(),
         entries: catalog.entries.clone(),
@@ -150,9 +153,10 @@ fn save_index_cache(cache_dir: &Path, fingerprint: &str, catalog: &CacheCatalog)
                     for entry in rd.flatten() {
                         let name = entry.file_name();
                         let name = name.to_string_lossy();
-                        let is_old_index = name.starts_with("index_v")
+                        let cur_suffix = format!("_v{INDEX_CACHE_VERSION}.json");
+                        let is_old_index = name.starts_with("index_")
                             && (name.ends_with(".json") || name.ends_with(".json.tmp"))
-                            && name != INDEX_CACHE_FILE;
+                            && !name.ends_with(&cur_suffix);
                         if is_old_index {
                             let _ = std::fs::remove_file(entry.path());
                         }
@@ -279,6 +283,7 @@ impl LoadedTrack {
 #[derive(Clone)]
 pub struct CacheCatalog {
     package: Arc<parking_lot::Mutex<Package<CachePairReader>>>,
+    pub game: GameKind,
     pub entries: Vec<CatalogEntry>,
     pub sequencers: BTreeMap<String, MusicSequencer>,
     pub multi_tracks: BTreeMap<String, MultiTrackMusic>,
@@ -327,11 +332,27 @@ impl CacheCatalog {
             f.read_toc().context("reading F.Misc.toc")?;
         }
 
+        // Detect Warframe vs. Soulframe from H.Misc file prefixes.
+        let game = package
+            .borrow(PackageType::H)
+            .map(|h| {
+                let paths: Vec<String> = h
+                    .files()
+                    .iter()
+                    .filter(|f| !f.is_deleted())
+                    .map(|f| f.path().to_string_lossy().into_owned())
+                    .collect();
+                GameKind::detect_from_paths(paths.iter().map(String::as_str))
+            })
+            .unwrap_or_else(|| GameKind::detect_from_dir(cache_dir));
+        let profile = game.profile();
+
         // Fast path: reuse verified on-disk index cache if fingerprint matches.
-        if let Some(cached) = try_load_index_cache(cache_dir, &fingerprint) {
+        if let Some(cached) = try_load_index_cache(game, cache_dir, &fingerprint) {
             on_progress(1.0, format!("Loaded {} tracks (cache hit {fingerprint})", cached.entries.len()));
             return Ok(Self {
                 package: Arc::new(parking_lot::Mutex::new(package)),
+                game,
                 entries: cached.entries,
                 sequencers: cached.sequencers,
                 multi_tracks: cached.multi_tracks,
@@ -588,7 +609,7 @@ impl CacheCatalog {
         let mut transmission_open_sounds: BTreeMap<String, String> = BTreeMap::new();
         let mut transmission_close_sounds: BTreeMap<String, String> = BTreeMap::new();
         for (path, ent) in &packages_bin.entities {
-            if !ent.has_attributes || !path.starts_with("/Lotus/Types/Game/Transmissions/") {
+            if !ent.has_attributes || !path.starts_with(profile.transmissions_prefix) {
                 continue;
             }
             let raw = if ent.is_compressed {
@@ -601,13 +622,13 @@ impl CacheCatalog {
             if let Some(text) = raw {
                 if let Some(sender) = extract_attr_list(&text, &["Sender"])
                     .into_iter()
-                    .find(|s| s.starts_with("/Lotus/Language/"))
+                    .find(|s| s.starts_with(profile.language_prefix))
                 {
                     transmission_senders.insert(path.clone(), sender);
                 }
                 if let Some(portrait) = extract_attr_list(&text, &["Portrait"])
                     .into_iter()
-                    .find(|s| s.starts_with("/Lotus/"))
+                    .find(|s| s.starts_with(profile.root_prefix))
                 {
                     transmission_portraits.insert(path.clone(), portrait);
                 }
@@ -635,7 +656,7 @@ impl CacheCatalog {
             }
             let low_p = path.to_ascii_lowercase();
             let is_cin = low_p.contains("/music/cinematics/") || low_p.contains("/cinematics/");
-            let is_dialog = path.starts_with("/Lotus/Sounds/Dialog/");
+            let is_dialog = path.starts_with(profile.dialog_prefix);
             if !is_cin && !is_dialog {
                 continue;
             }
@@ -664,9 +685,9 @@ impl CacheCatalog {
                         }
                     }
                 }
-                if !found_bk2.is_empty() && text.contains("/Lotus/Language/Subtitles/") {
+                if !found_bk2.is_empty() && text.contains(profile.subtitles_prefix) {
                     for tok in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '/') {
-                        if tok.starts_with("/Lotus/Language/Subtitles/") {
+                        if tok.starts_with(profile.subtitles_prefix) {
                             for b in &found_bk2 {
                                 let sl = video_subtitle_keys.entry(b.clone()).or_default();
                                 if !sl.iter().any(|s| s == tok) && sl.len() < 32 {
@@ -678,8 +699,8 @@ impl CacheCatalog {
                 }
             }
 
-            // 2) Collect /Lotus/Sounds/Dialog/ entries with Sound(s) + Text / RandomText subtitle keys.
-            if is_dialog && text.contains("/Lotus/Language/Subtitles/") {
+            // 2) Collect Dialog entries with Sound(s) + Text / RandomText subtitle keys.
+            if is_dialog && text.contains(profile.subtitles_prefix) {
                 let sounds = extract_attr_list(&text, &["Sound", "RandomSounds"]);
                 let texts = extract_attr_list(&text, &["Text", "RandomText"]);
                 let speaker = ent
@@ -770,7 +791,7 @@ impl CacheCatalog {
                     for i in 0..count {
                         let wav = sounds[i].trim().trim_matches('"');
                         let sub = texts[i].trim().trim_matches('"');
-                        if !wav.is_empty() && sub.starts_with("/Lotus/Language/Subtitles/") {
+                        if !wav.is_empty() && sub.starts_with(profile.subtitles_prefix) {
                             dialogs.push(DialogEntry {
                                 path: path.clone(),
                                 sound_wav: wav.to_string(),
@@ -785,7 +806,7 @@ impl CacheCatalog {
                             });
                         }
                     }
-                } else if let Some(first_sub) = texts.iter().find(|t| t.starts_with("/Lotus/Language/Subtitles/")) {
+                } else if let Some(first_sub) = texts.iter().find(|t| t.starts_with(profile.subtitles_prefix)) {
                     dialogs.push(DialogEntry {
                         path: path.clone(),
                         sound_wav: sounds.first().cloned().unwrap_or_default(),
@@ -830,7 +851,7 @@ impl CacheCatalog {
             .collect();
 
         for (path, ent) in &packages_bin.entities {
-            if !ent.has_attributes || !path.starts_with("/Lotus/Levels/") {
+            if !ent.has_attributes || !path.starts_with(profile.levels_prefix) {
                 continue;
             }
             let raw = if ent.is_compressed {
@@ -845,7 +866,7 @@ impl CacheCatalog {
             if !low_t.contains("music") {
                 continue;
             }
-            let short_lvl = path.trim_start_matches("/Lotus/Levels/").to_string();
+            let short_lvl = path.trim_start_matches(profile.levels_prefix).to_string();
             for (full_key, base_low) in &music_keys {
                 if low_t.contains(base_low.as_str()) {
                     let list = level_refs.entry(full_key.clone()).or_default();
@@ -858,6 +879,7 @@ impl CacheCatalog {
 
         let catalog = Self {
             package: Arc::new(parking_lot::Mutex::new(package)),
+            game,
             entries,
             sequencers,
             multi_tracks,
@@ -1810,5 +1832,47 @@ mod tests {
         println!("Loading track: {}", entry.path);
         let track = catalog.load_track_with_progress(entry, None, |_, _| {}).expect("load track");
         println!("Loaded {} stems @ {} Hz", track.stems.len(), track.sample_rate);
+    }
+
+    #[test]
+    fn repro_load_soulframe_catalog_and_track() {
+        let dir = Path::new(r"D:\soulframe\Soulframe\Downloaded\Public\Cache.Windows");
+        if !dir.exists() {
+            return;
+        }
+        let catalog = CacheCatalog::open_with_progress(dir, |_, _| {}).expect("open soulframe catalog");
+        assert_eq!(catalog.game, GameKind::Soulframe);
+        println!(
+            "Soulframe: game={:?}, entries={}, seq={}, mtm={}, dialogs={}, level_refs={}",
+            catalog.game,
+            catalog.entries.len(),
+            catalog.sequencers.len(),
+            catalog.multi_tracks.len(),
+            catalog.dialogs.len(),
+            catalog.level_refs.len()
+        );
+        assert!(!catalog.entries.is_empty(), "Soulframe entries empty");
+
+        let lang_en = crate::languages::load_language_pack(dir, "en").expect("Soulframe EN Languages.bin");
+        println!(
+            "Soulframe EN Languages.bin: fmt={}, entries={}, subtitles={}, failed={}",
+            lang_en.format_version,
+            lang_en.entries.len(),
+            lang_en.subtitle_count,
+            lang_en.failed_count
+        );
+        assert!(!lang_en.entries.is_empty(), "Soulframe EN entries empty");
+
+        if let Some(entry) = catalog.entries.iter().find(|e| e.is_sequencer) {
+            println!("Loading Soulframe sequencer track: {}", entry.path);
+            let track = catalog.load_track_with_progress(entry, None, |_, _| {}).expect("load soulframe track");
+            println!(
+                "Loaded {} stems @ {} Hz ({} ch)",
+                track.stems.len(),
+                track.sample_rate,
+                track.channels
+            );
+            assert!(!track.stems.is_empty(), "Soulframe track has 0 stems");
+        }
     }
 }

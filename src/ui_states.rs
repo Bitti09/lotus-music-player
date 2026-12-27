@@ -226,13 +226,21 @@ impl MusicPlayerApp {
                                     q.min_time_post_state_fail,
                                 );
 
-                                let badge = if q.alerted_agents.0 > 0 {
+                                let mut badge = if q.alerted_agents.0 > 0 {
                                     format!(">={}", q.alerted_agents.0)
                                 } else if q.locally_targeting_agents.0 > 0 {
                                     format!("tgt>={}", q.locally_targeting_agents.0)
                                 } else {
                                     ">=0".to_string()
                                 };
+                                for gc in &q.game_conditions {
+                                    badge.push_str(&format!(" · {}", gc.short_label()));
+                                }
+                                for vl in &q.variable_links {
+                                    if vl.var.eq_ignore_ascii_case("RTV_DISTANCE_TO_ENEMY") {
+                                        badge.push_str(&format!(" · d→T{}", vl.fader_track));
+                                    }
+                                }
 
                                 let mut chip_clicked = None;
                                 let frame_resp = egui::Frame::none()
@@ -574,7 +582,12 @@ impl MusicPlayerApp {
 
                         if let Some(ref seq) = track.sequencer {
                             ui.add_space(10.0);
-                            ui.collapsing("Auto-Simulator (Warframe rules)", |ui| {
+                            let game_name = self
+                                .catalog
+                                .as_ref()
+                                .map(|c| c.game.label())
+                                .unwrap_or("Game");
+                            ui.collapsing(format!("Auto-Simulator ({game_name} rules)"), |ui| {
                                 ui.checkbox(&mut self.sim_enabled, "Enable auto-switching");
                                 ui.add(
                                     egui::Slider::new(&mut self.sim_alerted, 0..=100)

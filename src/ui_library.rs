@@ -594,7 +594,7 @@ impl MusicPlayerApp {
                                         for (idx, text) in items {
                                             let p = &catalog.dialogs[*idx].path;
                                             let rel = p
-                                                .strip_prefix("/Lotus/Sounds/Dialog/")
+                                                .strip_prefix(catalog.game.profile().dialog_prefix)
                                                 .unwrap_or(p.as_str());
                                             let parts: Vec<&str> = rel
                                                 .rsplit_once('/')

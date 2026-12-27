@@ -1095,6 +1095,26 @@ impl MusicPlayerApp {
             alerted_ok && dist_ok && intensity_ok && prev_ok
         });
 
+        // Apply VariableLinks (e.g. Soulframe's RTV_DISTANCE_TO_ENEMY -> faderTrack) when simulator is enabled.
+        if let Some(active_idx) = self.active_state_idx {
+            if let Some(q) = seq.queries.get(active_idx) {
+                if !q.variable_links.is_empty() {
+                    if let Some(ref audio) = self.audio {
+                        let d_min = seq.distance_to_enemy_limits.0 as f32;
+                        let d_max = seq.distance_to_enemy_limits.1.max(seq.distance_to_enemy_limits.0 + 1) as f32;
+                        let norm = ((self.sim_distance as f32 - d_min) / (d_max - d_min)).clamp(0.0, 1.0);
+                        for vl in &q.variable_links {
+                            if vl.var.eq_ignore_ascii_case("RTV_DISTANCE_TO_ENEMY") {
+                                let t = if vl.invert_range { 1.0 - norm } else { norm };
+                                let gain = vl.fader_range.0 + (vl.fader_range.1 - vl.fader_range.0) * t;
+                                audio.set_stem_fader_gain(vl.fader_track, gain);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some(next_idx) = matched {
             if Some(next_idx) != self.active_state_idx {
                 let q = &seq.queries[next_idx];

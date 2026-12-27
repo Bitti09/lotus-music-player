@@ -305,6 +305,22 @@ impl AudioEngine {
         s.mix_duck_target = targets;
     }
 
+    /// Smoothly modulates a single stem's target gain (used by `VariableLinks` in the simulator).
+    pub fn set_stem_fader_gain(&self, stem_idx: usize, gain: f32) {
+        let mut s = self.state.lock();
+        if let Some(st) = s.stem_states.get_mut(stem_idx) {
+            let clamped = gain.clamp(0.0, 1.0);
+            if (st.target_gain - clamped).abs() > 0.005 {
+                st.start_gain = st.current_gain;
+                st.target_gain = clamped;
+                st.delay_remaining = 0.0;
+                st.fade_duration = 0.25;
+                st.elapsed = 0.0;
+                st.curve = FadeCurve::Linear;
+            }
+        }
+    }
+
     /// Plays a one-shot transition stinger layered over the current stems.
     pub fn play_stinger(&self, samples: Vec<f32>, sample_rate: u32, channels: u16, volume: f32) {
         if samples.is_empty() || sample_rate == 0 || channels == 0 {

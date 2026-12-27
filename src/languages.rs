@@ -112,7 +112,9 @@ impl LanguagesBin {
                     String::from_utf8_lossy(s).into_owned()
                 };
 
-                if full_tag.starts_with("/Lotus/Language/Subtitles/") {
+                if full_tag.starts_with("/Lotus/Language/Subtitles/")
+                    || full_tag.starts_with("/SF/Language/Subtitles/")
+                {
                     subtitle_count += 1;
                 }
                 entries.insert(full_tag, value);
@@ -146,6 +148,10 @@ impl LanguagesBin {
                 "/Lotus/Language/Missions/",
                 "/Lotus/Language/Menu/",
                 "/Lotus/Language/Regions/",
+                "/SF/Language/Locations/",
+                "/SF/Language/Missions/",
+                "/SF/Language/Menu/",
+                "/SF/Language/Regions/",
             ] {
                 if let Some(val) = self.entries.get(&format!("{prefix}{clean}")) {
                     let t = val.trim();

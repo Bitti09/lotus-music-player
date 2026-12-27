@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod ee_parse;
+mod game;
 mod languages;
 mod loader;
 mod playback;

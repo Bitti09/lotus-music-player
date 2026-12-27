@@ -111,6 +111,29 @@ impl MusicPlayerApp {
                                 {
                                     self.load_catalog();
                                 }
+                                if self.detected_games.len() > 1 {
+                                    ui.add_space(6.0);
+                                    for (gk, gp) in self.detected_games.clone() {
+                                        let active = self.cache_dir_input.eq_ignore_ascii_case(&gp);
+                                        if ui
+                                            .add_enabled(
+                                                !self.is_busy(),
+                                                egui::SelectableLabel::new(active, gk.label()),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.cache_dir_input = gp.clone();
+                                            self.available_languages =
+                                                crate::languages::scan_available_languages(&PathBuf::from(&gp));
+                                            self.selected_language = if self.available_languages.iter().any(|l| l == "en") {
+                                                "en".to_string()
+                                            } else {
+                                                self.available_languages.first().cloned().unwrap_or_default()
+                                            };
+                                            self.load_catalog();
+                                        }
+                                    }
+                                }
                                 #[cfg(has_export)]
                                 {
                                     ui.add_space(12.0);
@@ -630,7 +653,7 @@ impl MusicPlayerApp {
                             );
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new("Select any .bk2 video in the Videos tab on the left.\nUses your local Warframe Tools\\Bink2\\bink2w64.dll (never bundled).")
+                                RichText::new("Select any .bk2 video in the Videos tab on the left.\nUses your local game Tools\\Bink2\\bink2w64.dll (never bundled).")
                                     .size(13.5)
                                     .color(TEXT_MUTED),
                             );
@@ -646,7 +669,7 @@ impl MusicPlayerApp {
                             ui.label(RichText::new("LOTUS MEDIA PLAYER").size(22.0).strong().color(ACCENT));
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new("Click 'Load Cache' in the Settings panel above to browse Warframe's music and videos.")
+                                RichText::new("Click 'Load Cache' in the Settings panel above to browse Warframe or Soulframe music and videos.")
                                     .size(14.0)
                                     .color(TEXT_MUTED),
                             );

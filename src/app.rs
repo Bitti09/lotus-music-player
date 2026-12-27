@@ -6,6 +6,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::audio::AudioEngine;
+use crate::game::{detect_installed_games, GameKind};
 use crate::languages::{scan_available_languages, LanguagesBin};
 use crate::loader::{CacheCatalog, LoadedTrack};
 use crate::portrait::PortraitCache;
@@ -14,26 +15,6 @@ use crate::stem_cache::{StemCache, StemCacheConfig};
 #[cfg(has_export)]
 use crate::suite_export::{ExportFormat, SuiteStep};
 use crate::video::{self, VideoEntry, VideoPlayer};
-
-fn detect_default_cache_dir() -> String {
-    let mut candidates = vec![
-        r"C:\Program Files (x86)\Steam\steamapps\common\Warframe\Cache.Windows".to_string(),
-        r"C:\Program Files\Steam\steamapps\common\Warframe\Cache.Windows".to_string(),
-        r"D:\SteamLibrary\steamapps\common\Warframe\Cache.Windows".to_string(),
-        r"E:\SteamLibrary\steamapps\common\Warframe\Cache.Windows".to_string(),
-        r"D:\Warframe\Downloaded\Public\Cache.Windows".to_string(),
-        r"C:\Warframe\Downloaded\Public\Cache.Windows".to_string(),
-    ];
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        candidates.push(format!(
-            r"{local_app_data}\Warframe\Downloaded\Public\Cache.Windows"
-        ));
-    }
-    candidates
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_dir())
-        .unwrap_or_default()
-}
 
 pub(crate) enum WorkerMsg {
     Progress(f32, String),
@@ -125,6 +106,7 @@ pub(crate) enum PoolCycleMode {
 
 pub(crate) struct MusicPlayerApp {
     pub(crate) cache_dir_input: String,
+    pub(crate) detected_games: Vec<(GameKind, String)>,
     #[cfg(has_export)]
     pub(crate) export_dir_input: String,
     pub(crate) show_settings: bool,
@@ -211,7 +193,11 @@ impl MusicPlayerApp {
             Ok(engine) => (Some(engine), "Ready — click Load Cache".to_string()),
             Err(err) => (None, format!("Audio unavailable: {err:#}")),
         };
-        let default_cache_dir = detect_default_cache_dir();
+        let detected_games = detect_installed_games();
+        let default_cache_dir = detected_games
+            .first()
+            .map(|(_, p)| p.clone())
+            .unwrap_or_default();
         let available_languages = if default_cache_dir.is_empty() {
             Vec::new()
         } else {
@@ -225,6 +211,7 @@ impl MusicPlayerApp {
         let default_sc = StemCacheConfig::default();
         Self {
             cache_dir_input: default_cache_dir,
+            detected_games,
             #[cfg(has_export)]
             export_dir_input: "exports".to_string(),
             show_settings: true,
