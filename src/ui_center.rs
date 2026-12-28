@@ -624,6 +624,18 @@ impl MusicPlayerApp {
                         fmt_time(track.loop_frames as f32 / track.sample_rate.max(1) as f32),
                     );
                     ui.label(RichText::new(meta).size(12.5).color(TEXT_MUTED));
+                    if let Some(ts) = track.latest_modified_unix_secs() {
+                        let full = fmt_unix_utc(ts);
+                        let date_only = full.split(' ').next().unwrap_or(&full);
+                        ui.label(
+                            RichText::new(format!("·  Modified: {date_only}"))
+                                .size(11.5)
+                                .color(Color32::from_rgb(130, 148, 175)),
+                        )
+                        .on_hover_text(format!(
+                            "Last modified (H.Misc.toc): {full}\nNote: Warframe's .toc format only stores one timestamp per file."
+                        ));
+                    }
                     if !track.multi_track.start_time_pick_method.is_empty() {
                         let raw = &track.multi_track.start_time_pick_method;
                         ui.label(
@@ -663,6 +675,170 @@ impl MusicPlayerApp {
                     .as_ref()
                     .map(|a| a.snapshot().4)
                     .unwrap_or_default();
+
+                // Compact Audio Metadata & Headroom info box (real data only)
+                {
+                    let bank_gains = track.stem_bank_gains();
+                    let est_sum_peak: f32 = meters
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| {
+                            let audible = if meters.iter().any(|x| x.solo) {
+                                m.solo
+                            } else {
+                                !m.mute
+                            };
+                            if audible {
+                                m.peak * bank_gains.get(i).copied().unwrap_or(1.0)
+                            } else {
+                                0.0
+                            }
+                        })
+                        .sum();
+                    let peak_db = if est_sum_peak > 1e-5 {
+                        20.0 * est_sum_peak.log10()
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                    let headroom_db = if peak_db.is_finite() {
+                        -peak_db
+                    } else {
+                        f32::INFINITY
+                    };
+                    let peak_color = if peak_db > -0.1 {
+                        RED
+                    } else if peak_db > -3.0 {
+                        AMBER
+                    } else {
+                        GREEN
+                    };
+
+                    let mut fmts: Vec<&'static str> = Vec::new();
+                    for s in &track.stems {
+                        let f = s.format_label();
+                        if !fmts.contains(&f) {
+                            fmts.push(f);
+                        }
+                    }
+                    let bank_dbs: Vec<f32> = track
+                        .stems
+                        .iter()
+                        .filter_map(|s| s.bank_gain_db.map(|(lo, hi)| (lo + hi) * 0.5))
+                        .collect();
+                    let bank_range = if let (Some(&min_db), Some(&max_db)) = (
+                        bank_dbs.iter().reduce(|a, b| if a < b { a } else { b }),
+                        bank_dbs.iter().reduce(|a, b| if a > b { a } else { b }),
+                    ) {
+                        if (max_db - min_db).abs() < 0.05 {
+                            format!("{min_db:.1} dB (ref 0.0)")
+                        } else {
+                            format!("{min_db:.1}..{max_db:.1} dB (norm)")
+                        }
+                    } else {
+                        "—".to_string()
+                    };
+
+                    let first_meta = track.stems.first().map(|s| &s.bank_meta);
+                    let mix_fx_label = self
+                        .active_state_idx
+                        .and_then(|si| track.sequencer.as_ref()?.queries.get(si))
+                        .filter(|q| !q.mix_effect.is_empty())
+                        .map(|q| {
+                            let short = q.mix_effect.rsplit('/').next().unwrap_or(&q.mix_effect);
+                            let duck_n = self
+                                .catalog
+                                .as_ref()
+                                .and_then(|c| c.mix_effects.get(&q.mix_effect))
+                                .map(|i| i.duckings.len())
+                                .unwrap_or(0);
+                            if duck_n > 0 {
+                                format!("{short} ({duck_n} duck)")
+                            } else {
+                                short.to_string()
+                            }
+                        });
+
+                    egui::Frame::none()
+                        .fill(BG_CARD_DIM)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 14.0;
+                                let peak_str = if peak_db.is_finite() {
+                                    format!("{peak_db:.1} dBFS")
+                                } else {
+                                    "-inf dBFS".to_string()
+                                };
+                                let head_str = if headroom_db.is_finite() {
+                                    format!("{headroom_db:+.1} dB")
+                                } else {
+                                    "∞".to_string()
+                                };
+                                ui.label(
+                                    RichText::new(format!("Peak (est. sum): {peak_str}"))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(peak_color),
+                                )
+                                .on_hover_text("Upper-bound live peak from per-stem meters. Soft-limiter knee starts at 0.90 (-0.9 dBFS).");
+                                ui.label(
+                                    RichText::new(format!("Headroom: {head_str}"))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(peak_color),
+                                );
+                                ui.label(
+                                    RichText::new(format!("Src: {}", fmts.join(" + ")))
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(format!("Frames: {}", track.loop_frames))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(format!("Bank: {bank_range}"))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
+                                );
+                                if let Some(ref fx) = mix_fx_label {
+                                    ui.label(
+                                        RichText::new(format!("MixFX: {fx}"))
+                                            .size(11.0)
+                                            .color(ACCENT),
+                                    );
+                                }
+                                if let Some(meta) = first_meta {
+                                    if let Some((lo, hi)) = meta.pitch {
+                                        let p = (lo + hi) * 0.5;
+                                        if (p - 1.0).abs() > 0.005 {
+                                            ui.label(
+                                                RichText::new(format!("Pitch: {p:.2}x"))
+                                                    .monospace()
+                                                    .size(11.0)
+                                                    .color(AMBER),
+                                            );
+                                        }
+                                    }
+                                    if let Some(looping) = meta.play_mode_looping {
+                                        ui.label(
+                                            RichText::new(if looping { "LOOP" } else { "ONE-SHOT" })
+                                                .size(10.5)
+                                                .strong()
+                                                .color(if looping { GREEN } else { AMBER }),
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                    ui.add_space(10.0);
+                }
 
                 let stem_prefix = common_stem_prefix(&track.stems);
                 egui::ScrollArea::vertical()

@@ -206,6 +206,18 @@ impl MusicPlayerApp {
                     });
                 }
 
+                ui.add_space(6.0);
+                if ui
+                    .checkbox(
+                        &mut self.config.audio_autoplay,
+                        "Audio autoplay (start playback automatically when a track loads)",
+                    )
+                    .on_hover_text("Global setting: automatically starts playing music tracks after loading, including restored last track")
+                    .changed()
+                {
+                    let _ = self.config.save();
+                }
+
                 #[cfg(has_export)]
                 {
                     ui.add_space(6.0);

@@ -24,6 +24,14 @@ pub(crate) struct AppConfig {
     pub(crate) max_ram_tracks: usize,
     #[serde(default = "default_lang")]
     pub(crate) preferred_language: String,
+    #[serde(default)]
+    pub(crate) audio_autoplay: bool,
+    #[serde(default)]
+    pub(crate) last_track_path: String,
+    #[serde(default)]
+    pub(crate) last_state_idx: Option<usize>,
+    #[serde(default)]
+    pub(crate) last_preset_idx: Option<usize>,
 }
 
 fn default_true() -> bool {
@@ -55,6 +63,10 @@ impl Default for AppConfig {
             disk_cache_dir: default_disk_dir(),
             max_ram_tracks: default_max_ram(),
             preferred_language: default_lang(),
+            audio_autoplay: false,
+            last_track_path: String::new(),
+            last_state_idx: None,
+            last_preset_idx: None,
         };
         cfg.fill_detected_defaults();
         cfg

@@ -11,6 +11,52 @@ use crate::languages;
 use crate::loader::{CacheCatalog, EntryKind};
 use crate::video::{self, VideoPlayer};
 
+fn normalize_track_ref(raw: &str) -> String {
+    raw.trim()
+        .trim_end_matches(".wav")
+        .trim_end_matches(".WAV")
+        .to_ascii_lowercase()
+}
+
+fn build_used_track_paths(catalog: &CacheCatalog) -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    let parent_of = |path: &str| -> String {
+        match path.rfind('/') {
+            Some(pos) => path[..=pos].to_string(),
+            None => String::new(),
+        }
+    };
+    let resolve_and_insert = |set: &mut std::collections::HashSet<String>, base_path: &str, name: &str| {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let resolved = if name.starts_with('/') {
+            name.to_string()
+        } else {
+            format!("{}{}", parent_of(base_path), name)
+        };
+        set.insert(normalize_track_ref(&resolved));
+    };
+
+    for mtm in catalog.multi_tracks.values() {
+        for stem in &mtm.tracks {
+            resolve_and_insert(&mut set, &mtm.path, &stem.name);
+        }
+    }
+    for seq in catalog.sequencers.values() {
+        if !seq.default_transition.transition_sound.is_empty() {
+            resolve_and_insert(&mut set, &seq.path, &seq.default_transition.transition_sound);
+        }
+        for tr in &seq.transitions {
+            if !tr.transition_sound.is_empty() {
+                resolve_and_insert(&mut set, &seq.path, &tr.transition_sound);
+            }
+        }
+    }
+    set
+}
+
 impl MusicPlayerApp {
     pub(crate) fn is_busy(&self) -> bool {
         self.loading.is_some()
@@ -319,6 +365,49 @@ impl MusicPlayerApp {
         });
     }
 
+    fn restore_track_with_saved_state(
+        &mut self,
+        idx: usize,
+        state_override: Option<usize>,
+        preset_override: Option<usize>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(ref catalog) = self.catalog else {
+            return;
+        };
+        let Some(entry) = catalog.entries.get(idx).cloned() else {
+            return;
+        };
+        let catalog_bg = catalog.clone();
+        let cache_bg = self.stem_cache.clone();
+        let title = entry.display_name.clone();
+
+        let (tx, rx) = mpsc::channel();
+        self.worker_rx = Some(rx);
+        self.loading = Some(LoadingState {
+            kind: "Restoring Last Track",
+            progress: 0.02,
+            message: format!("Restoring '{title}'..."),
+        });
+        self.status = format!("Restoring '{title}'...");
+
+        thread::spawn(move || {
+            let res = catalog_bg
+                .load_track_with_progress(&entry, Some(&cache_bg), |p, msg| {
+                    let _ = tx.send(WorkerMsg::Progress(p, msg));
+                })
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(WorkerMsg::TrackLoaded {
+                entry_idx: idx,
+                state_override,
+                preset_override,
+                result: res,
+            });
+        });
+    }
+
     pub(crate) fn select_track(&mut self, idx: usize) {
         if self.is_busy() {
             return;
@@ -478,6 +567,7 @@ impl MusicPlayerApp {
             }
         }
         let mut done = false;
+        let mut catalog_ready_for_restore = false;
         let mut loaded_track_msg = None;
 
         if let Some(ref rx) = self.worker_rx {
@@ -496,11 +586,13 @@ impl MusicPlayerApp {
                                 let count = catalog.entries.len();
                                 let cache_info = catalog.cache_status.clone();
                                 self.match_groups = groups;
+                                self.used_track_paths = build_used_track_paths(&catalog);
                                 self.catalog = Some(catalog);
                                 self.show_settings = false;
                                 self.status = format!("{count} items ({cache_info}) — pick a track on the left");
                                 if self.selected_language.is_empty() {
                                     done = true;
+                                    catalog_ready_for_restore = true;
                                 } else if let Some(ref mut l) = self.loading {
                                     l.progress = 0.96;
                                     l.message = format!("Parsing Languages.bin ({})...", self.selected_language);
@@ -514,6 +606,7 @@ impl MusicPlayerApp {
                     }
                     WorkerMsg::LanguageLoaded(res) => {
                         done = true;
+                        catalog_ready_for_restore = true;
                         match res {
                             Ok(lang) => {
                                 let fail_note = if lang.failed_count > 0 {
@@ -628,6 +721,16 @@ impl MusicPlayerApp {
             self.worker_rx = None;
             self.loading = None;
         }
+        if catalog_ready_for_restore && self.active_track.is_none() && !self.config.last_track_path.is_empty() {
+            let saved_path = self.config.last_track_path.clone();
+            let restore_idx = self
+                .catalog
+                .as_ref()
+                .and_then(|c| c.entries.iter().position(|e| e.path == saved_path));
+            if let Some(ri) = restore_idx {
+                self.restore_track_with_saved_state(ri, self.config.last_state_idx, self.config.last_preset_idx);
+            }
+        }
 
         if let Some((idx, state_override, preset_override, res)) = loaded_track_msg {
             match res {
@@ -711,6 +814,9 @@ impl MusicPlayerApp {
                                 audio.seek_to(sec as f64);
                             }
                         }
+                        if self.config.audio_autoplay && self.pending_overlay.is_none() {
+                            audio.state.lock().playing = true;
+                        }
                     }
                     self.status = format!(
                         "{} · {} stems · {} Hz · Lossless",
@@ -720,6 +826,17 @@ impl MusicPlayerApp {
                     );
                     if self.selected_dialog_idx.is_none() {
                         self.selected_entry_idx = Some(idx);
+                        if let Some(entry_path) = self
+                            .catalog
+                            .as_ref()
+                            .and_then(|c| c.entries.get(idx))
+                            .map(|e| e.path.clone())
+                        {
+                            self.config.last_track_path = entry_path;
+                            self.config.last_state_idx = initial_state;
+                            self.config.last_preset_idx = initial_preset;
+                            let _ = self.config.save();
+                        }
                     }
                     self.active_state_idx = initial_state;
                     self.active_preset_idx = initial_preset;
@@ -1028,6 +1145,10 @@ impl MusicPlayerApp {
             audio.restart_with_preset(preset, label);
         }
         self.active_preset_idx = Some(preset_idx);
+        if self.selected_dialog_idx.is_none() {
+            self.config.last_preset_idx = Some(preset_idx);
+            let _ = self.config.save();
+        }
     }
 
     fn pick_start_time(&mut self, track: &crate::loader::LoadedTrack) -> Option<f32> {

@@ -11,6 +11,7 @@ use lewton::inside_ogg::OggStreamReader;
 use lotus_lib::cache_pair::{CachePair, CachePairReader};
 use lotus_lib::package::{Package, PackageCollection, PackageType};
 use lotus_lib::packages_bin::PackagesBin;
+use lotus_lib::toc::FileNode;
 use lotus_utils_audio::{Audio, SoundBank};
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::ee_parse::{MixEffectInfo, MultiTrackMusic, MusicSequencer, TransitionDef};
 use crate::game::GameKind;
 
-const INDEX_CACHE_VERSION: u32 = 11;
+const INDEX_CACHE_VERSION: u32 = 12;
 const INDEX_CACHE_DIR: &str = ".lotus-music-cache";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -220,6 +221,8 @@ pub struct LoadedStem {
     pub base_volume: f32,
     pub bank_gain_db: Option<(f32, f32)>,
     pub bank_meta: StemBankMeta,
+    /// Last-modified Unix timestamp (seconds) from `H.Misc.toc` (Windows FILETIME).
+    pub modified_unix_secs: Option<i64>,
 }
 
 impl LoadedStem {
@@ -256,6 +259,14 @@ pub struct LoadedTrack {
 }
 
 impl LoadedTrack {
+    /// Returns the newest `H.Misc.toc` modification timestamp across all stems.
+    pub fn latest_modified_unix_secs(&self) -> Option<i64> {
+        self.stems
+            .iter()
+            .filter_map(|s| s.modified_unix_secs)
+            .max()
+    }
+
     /// Computes normalized linear stem gains from companion `SoundBank.bank_defaults.gain` (dB).
     /// The loudest stem becomes `1.0` (0 dB); quieter stems are attenuated relatively
     /// (e.g. `11.5 dB` vs `12.5 dB` -> `-1.0 dB` = `0.891`), avoiding clipping/over-boost.
@@ -459,6 +470,78 @@ impl CacheCatalog {
         for (path, transitions) in inherited_transitions {
             if let Some(seq) = sequencers.get_mut(&path) {
                 seq.transitions = transitions;
+            }
+        }
+
+        // Second pass (MTM): inherit FaderPresets / StartTimePickMethod / StartTimes
+        // from the parent MultiTrackMusic chain when a child entity only overrides Tracks.
+        let mtm_inherited: Vec<(String, Vec<crate::ee_parse::FaderPreset>, String, Vec<f32>)> = multi_tracks
+            .iter()
+            .filter(|(_, m)| {
+                m.fader_presets.is_empty()
+                    || m.start_time_pick_method.is_empty()
+                    || m.start_times.is_empty()
+            })
+            .filter_map(|(path, m)| {
+                let mut presets = m.fader_presets.clone();
+                let mut pick_method = m.start_time_pick_method.clone();
+                let mut start_times = m.start_times.clone();
+                let mut changed = false;
+
+                let mut cur = packages_bin.parent_of(path).map(str::to_string);
+                for _ in 0..8 {
+                    let Some(parent_path) = cur else { break };
+                    if parent_path.is_empty() || parent_path == "/" {
+                        break;
+                    }
+                    let parsed_parent = if let Some(p) = multi_tracks.get(&parent_path) {
+                        Some(p.clone())
+                    } else if let Some(ent) = packages_bin.get(&parent_path) {
+                        if ent.has_attributes {
+                            let raw = if ent.is_compressed {
+                                zstd.decompress(&ent.attribute_data, ent.decompressed_len)
+                                    .ok()
+                                    .and_then(|b| String::from_utf8(b).ok())
+                            } else {
+                                String::from_utf8(ent.attribute_data.clone()).ok()
+                            };
+                            raw.map(|text| MultiTrackMusic::parse(parent_path.clone(), &text))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some(p) = parsed_parent {
+                        if presets.is_empty() && !p.fader_presets.is_empty() {
+                            presets = p.fader_presets;
+                            changed = true;
+                        }
+                        if pick_method.is_empty() && !p.start_time_pick_method.is_empty() {
+                            pick_method = p.start_time_pick_method;
+                            changed = true;
+                        }
+                        if start_times.is_empty() && !p.start_times.is_empty() {
+                            start_times = p.start_times;
+                            changed = true;
+                        }
+                    }
+                    if !presets.is_empty() && !pick_method.is_empty() && !start_times.is_empty() {
+                        break;
+                    }
+                    cur = packages_bin.parent_of(&parent_path).map(str::to_string);
+                }
+
+                changed.then_some((path.clone(), presets, pick_method, start_times))
+            })
+            .collect();
+
+        for (path, presets, pick_method, start_times) in mtm_inherited {
+            if let Some(m) = multi_tracks.get_mut(&path) {
+                m.fader_presets = presets;
+                m.start_time_pick_method = pick_method;
+                m.start_times = start_times;
             }
         }
 
@@ -962,6 +1045,7 @@ impl CacheCatalog {
             .get_file_node(&entry.path)
             .ok_or_else(|| anyhow!("Track not found in H.Misc: {}", entry.path))?;
         let node_path_str = node.path().to_string_lossy().to_string();
+        let modified_unix_secs = node.timestamp_unix_secs();
 
         let bank_meta = extract_bank_meta(h_cache, &node_path_str);
         let bank_gain_db = bank_meta.gain_db;
@@ -1009,6 +1093,7 @@ impl CacheCatalog {
             base_volume: 1.0,
             bank_gain_db,
             bank_meta,
+            modified_unix_secs,
         };
         let multi_track = MultiTrackMusic {
             path: entry.path.clone(),
@@ -1102,6 +1187,7 @@ impl CacheCatalog {
                 .ok_or_else(|| anyhow!("Stem not found in H.Misc: {stem_wav_path}"))?;
 
             let node_path_str = node.path().to_string_lossy().to_string();
+            let modified_unix_secs = node.timestamp_unix_secs();
 
             // Optional companion SoundBank metadata.
             let bank_meta = extract_bank_meta(h_cache, &node_path_str);
@@ -1151,6 +1237,7 @@ impl CacheCatalog {
                 base_volume: stem_def.volume,
                 bank_gain_db,
                 bank_meta,
+                modified_unix_secs,
             });
         }
         let title = if mtm_path.is_empty() {
@@ -1510,6 +1597,7 @@ pub fn load_dialog_track(
                 base_volume: 1.0,
                 bank_gain_db: None,
                 bank_meta: StemBankMeta::default(),
+                modified_unix_secs: node.timestamp_unix_secs(),
             };
             Ok(LoadedTrack {
                 title: format!("{} — {}", dialog.speaker, stem_base),

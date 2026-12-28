@@ -28,9 +28,11 @@ impl FolderNode {
         &self,
         ui: &mut egui::Ui,
         catalog: &CacheCatalog,
+        used_tracks: &std::collections::HashSet<String>,
         selected_idx: Option<usize>,
         busy: bool,
         force_open: bool,
+        force_collapse: bool,
         clicked: &mut Option<usize>,
         depth: usize,
     ) {
@@ -39,21 +41,40 @@ impl FolderNode {
             let mut header = egui::CollapsingHeader::new(RichText::new(name).color(TEXT_PRIMARY))
                 .id_salt((depth, name))
                 .default_open(default_open);
-            if force_open {
+            if force_collapse {
+                header = header.open(Some(false));
+            } else if force_open {
                 header = header.open(Some(true));
             }
             header.show(ui, |ui| {
-                child.render(ui, catalog, selected_idx, busy, force_open, clicked, depth + 1);
+                child.render(ui, catalog, used_tracks, selected_idx, busy, force_open, force_collapse, clicked, depth + 1);
             });
         }
         for &idx in &self.entries {
             let entry = &catalog.entries[idx];
             let selected = selected_idx == Some(idx);
             let fill = if selected { ACCENT_BG } else { Color32::TRANSPARENT };
+            let norm_path = entry
+                .path
+                .trim()
+                .trim_end_matches(".wav")
+                .trim_end_matches(".WAV")
+                .to_ascii_lowercase();
+            let is_solo = entry.kind == EntryKind::SingleTrack && !used_tracks.contains(&norm_path);
             let (badge, badge_col, badge_bg) = match entry.kind {
                 EntryKind::Sequencer => ("SEQ", ACCENT, Color32::from_rgb(18, 46, 66)),
                 EntryKind::MultiTrack => ("MTM", GREEN, GREEN_BG),
-                EntryKind::SingleTrack => ("TRK", AMBER, Color32::from_rgb(56, 44, 18)),
+                EntryKind::SingleTrack if is_solo => {
+                    ("SOLO", Color32::from_rgb(216, 180, 254), Color32::from_rgb(59, 32, 89))
+                }
+                EntryKind::SingleTrack => ("TRK", Color32::from_rgb(176, 140, 74), Color32::from_rgb(42, 34, 20)),
+            };
+            let solo_note = if is_solo {
+                "\nSolo track (not used in any MTM/SEQ)"
+            } else if entry.kind == EntryKind::SingleTrack {
+                "\nUsed as stem/stinger in MTM/SEQ"
+            } else {
+                ""
             };
             let text_col = if selected { badge_col } else { TEXT_PRIMARY };
 
@@ -68,7 +89,7 @@ impl FolderNode {
                 .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let (irec, _) = ui.allocate_exact_size(Vec2::new(28.0, 15.0), Sense::hover());
+                        let (irec, _) = ui.allocate_exact_size(Vec2::new(34.0, 15.0), Sense::hover());
                         let p = ui.painter();
                         p.rect_filled(irec, Rounding::same(4.0), badge_bg);
                         p.text(
@@ -86,7 +107,7 @@ impl FolderNode {
                 })
                 .response
                 .interact(Sense::click())
-                .on_hover_text(format!("{}\nParent: {}{level_note}", entry.path, entry.parent));
+                .on_hover_text(format!("{}\nParent: {}{solo_note}{level_note}", entry.path, entry.parent));
             if resp.clicked() && !busy {
                 *clicked = Some(idx);
             }
@@ -635,6 +656,15 @@ impl MusicPlayerApp {
                     ui.selectable_value(&mut self.library_filter, LibraryFilter::Sequencer, RichText::new("SEQ").size(11.0).color(ACCENT));
                     ui.selectable_value(&mut self.library_filter, LibraryFilter::MultiTrack, RichText::new("MTM").size(11.0).color(GREEN));
                     ui.selectable_value(&mut self.library_filter, LibraryFilter::SingleTrack, RichText::new("TRK").size(11.0).color(AMBER));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button(RichText::new("Collapse").size(10.5).color(TEXT_MUTED))
+                            .on_hover_text("Collapse all folders in the library tree")
+                            .clicked()
+                        {
+                            self.library_collapse_all = true;
+                        }
+                    });
                 });
                 if let Some(ref catalog) = self.catalog {
                     let visible = self.visible_indices();
@@ -664,6 +694,8 @@ impl MusicPlayerApp {
                         root.insert(dir_parts, idx);
                     }
                     let force_open = !filter.is_empty();
+                    let force_collapse = self.library_collapse_all;
+                    self.library_collapse_all = false;
                     egui::ScrollArea::vertical()
                         .id_salt("browser_scroll")
                         .auto_shrink([false, false])
@@ -671,9 +703,11 @@ impl MusicPlayerApp {
                             root.render(
                                 ui,
                                 catalog,
+                                &self.used_track_paths,
                                 self.selected_entry_idx,
                                 busy,
                                 force_open,
+                                force_collapse,
                                 &mut clicked,
                                 0,
                             );
